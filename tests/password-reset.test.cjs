@@ -339,6 +339,62 @@ test('Confirm reset locks out token after 5 wrong code attempts', async () => {
   assert.equal(h.updatedPasswords.length, 0);
 });
 
+test('Email reset auto-recovers when Brevo rejects the unverified sender by using the account verified sender', async () => {
+  const brevoBodies = [];
+  const h = createResetHarness({
+    onExternalFetch: (url, opts) => {
+      if (url.includes('/v3/senders')) return jsonRes({ senders: [{ email: 'noreply@axhenda.al', active: true }] });
+      if (url.includes('brevo.com')) {
+        const body = JSON.parse(opts.body);
+        brevoBodies.push(body);
+        if (body.sender.email !== 'noreply@axhenda.al') {
+          return jsonRes({ code: 'parameter_invalid', message: 'sender email is not verified' }, 400);
+        }
+        return jsonRes({ messageId: 'msg-ok-1' });
+      }
+      if (url.includes('resend.com')) return jsonRes({ name: 'forbidden', message: 'not allowed' }, 403);
+      return jsonRes({ ok: true });
+    },
+  });
+
+  const r = await h.reqHandler(postJson({ identifier: 'erjon', channel: 'email' }));
+  const d = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(d));
+  assert.equal(d.ok, true);
+  assert.equal(brevoBodies.length, 2, 'must retry Brevo once with the verified sender');
+  assert.equal(brevoBodies[0].sender.email, 'biobes89@gmail.com');
+  assert.equal(brevoBodies[1].sender.email, 'noreply@axhenda.al');
+  assert.equal(brevoBodies[1].to[0].email, 'erjon.bega@gmail.com');
+});
+
+test('Email reset falls back to the Resend verified domain when onboarding@resend.dev is rejected', async () => {
+  const resendBodies = [];
+  const h = createResetHarness({
+    env: { BREVO_API_KEY: '', RESEND_FROM_EMAIL: '' },
+    onExternalFetch: (url, opts) => {
+      if (url.includes('/domains')) return jsonRes({ data: [{ id: 'd1', name: 'axhenda.al', status: 'verified' }] });
+      if (url.includes('resend.com')) {
+        const body = JSON.parse(opts.body);
+        resendBodies.push(body);
+        if (String(body.from).includes('resend.dev')) {
+          return jsonRes({ name: 'forbidden', message: 'You can only send testing emails to your own email address' }, 403);
+        }
+        return jsonRes({ id: 're_ok_1' });
+      }
+      return jsonRes({ ok: true });
+    },
+  });
+
+  const r = await h.reqHandler(postJson({ identifier: 'erjon', channel: 'email' }));
+  const d = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(d));
+  assert.equal(d.ok, true);
+  assert.equal(resendBodies.length, 2, 'must retry Resend once with the verified domain');
+  assert.equal(resendBodies[0].from, 'Axhenda Online <onboarding@resend.dev>');
+  assert.equal(resendBodies[1].from, 'Axhenda Online <noreply@axhenda.al>');
+  assert.deepEqual(resendBodies[1].to, ['erjon.bega@gmail.com']);
+});
+
 test('index.html exposes accessible 2-step reset modal on login screen without hidden #toast or window.prompt', () => {
   const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
   assert.doesNotMatch(
@@ -369,4 +425,21 @@ test('index.html exposes accessible 2-step reset modal on login screen without h
   }
   const fnSlice = html.slice(html.indexOf('function forgotPasswordFlow()'), html.indexOf('async function resetEmployeePassword'));
   assert.doesNotMatch(fnSlice, /\bprompt\(/, 'forgotPasswordFlow must use the modal, never blocking window.prompt()');
+});
+
+test('index.html surfaces the real SMS and notification failure reason instead of a generic error', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  assert.match(html, /function smsFailReason\(/, 'smsFailReason() helper must exist');
+  assert.match(html, /entry\.error=smsFailReason\(/, 'sendSms/sendSmsAll must store the real server failure reason');
+  assert.doesNotMatch(
+    html,
+    /'Proxy ktheu gabim'/,
+    'the generic "Proxy ktheu gabim" toast must be replaced by the real reason from the server',
+  );
+  assert.match(html, /Arsyeja e dështimit:/, 'SMS log must keep the failure reason for later inspection');
+
+  const notifySlice = html.slice(html.indexOf('async function notifyTaskChannels'), html.indexOf('function addTask()'));
+  assert.ok(notifySlice.length > 100, 'notifyTaskChannels slice must be found');
+  assert.match(notifySlice, /channelIssue/, 'notifyTaskChannels must report per-channel failure reasons');
+  assert.match(notifySlice, /_error/, 'notifyTaskChannels must surface sms_error/email_error returned by the server');
 });
