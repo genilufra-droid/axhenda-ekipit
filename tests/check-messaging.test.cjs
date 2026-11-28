@@ -91,6 +91,39 @@ test('check-messaging detects offline TextBee gateway and device-id mismatch', a
   assert.ok(report.perfundimi.some((l) => /ONLINE/i.test(l)), 'must flag offline gateway');
 });
 
+test('check-messaging treats a fresh lastSeen heartbeat as ONLINE even when TextBee omits status', async () => {
+  const h = harness({
+    env: { TEXTBEE_API_KEY: 'tb-key', TEXTBEE_DEVICE_ID: 'dev-fresh' },
+    onFetch: (url) =>
+      url.includes('/gateway/devices')
+        ? jsonRes({ data: [{ _id: 'dev-fresh', status: '', lastSeen: new Date(Date.now() - 4 * 60000).toISOString(), model: 'SM-A165F' }] })
+        : jsonRes({ ok: true }),
+  });
+  const report = await (await h.handler(getReq())).json();
+
+  assert.equal(report.sms_textbee.activeDevice.online, true);
+  assert.equal(report.sms_textbee.activeDevice.heartbeatMinutesAgo, 4);
+  assert.ok(
+    report.perfundimi.some((l) => /gateway-i është ONLINE/.test(l)),
+    'fresh heartbeat must not be reported as offline: ' + JSON.stringify(report.perfundimi),
+  );
+});
+
+test('check-messaging reports a stale heartbeat as not online with minutes elapsed', async () => {
+  const h = harness({
+    env: { TEXTBEE_API_KEY: 'tb-key', TEXTBEE_DEVICE_ID: 'dev-old' },
+    onFetch: (url) =>
+      url.includes('/gateway/devices')
+        ? jsonRes({ data: [{ _id: 'dev-old', lastSeen: new Date(Date.now() - 120 * 60000).toISOString() }] })
+        : jsonRes({ ok: true }),
+  });
+  const report = await (await h.handler(getReq())).json();
+
+  assert.equal(report.sms_textbee.activeDevice.online, false);
+  assert.equal(report.sms_textbee.activeDevice.heartbeatMinutesAgo, 120);
+  assert.ok(report.perfundimi.some((l) => /para 120 minutash/.test(l)));
+});
+
 test('check-messaging flags unverified Brevo sender and offers the verified one', async () => {
   const h = harness({
     env: { BREVO_API_KEY: 'brevo-key', BREVO_SENDER_EMAIL: 'biobes89@gmail.com' },

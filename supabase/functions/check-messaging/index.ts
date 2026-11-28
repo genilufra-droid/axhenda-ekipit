@@ -106,15 +106,34 @@ async function checkTextBee(verdict: string[]) {
   const target = devices.find((d: any) => String(d?._id || d?.id || '') === deviceId) || devices[0];
   const targetId = String(target?._id || target?.id || '');
   const targetStatus = String(target?.status ?? '');
-  out.activeDevice = { id: targetId, status: targetStatus, model: target?.model || target?.brand || '' };
+  // TextBee ndonjëherë nuk kthen fushën "status"; atëherë gjykojmë nga "lastSeen" (heartbeat).
+  const lastSeenRaw = String(target?.lastSeen || target?.updatedAt || '');
+  const lastSeenMs = lastSeenRaw ? Date.parse(lastSeenRaw) : 0;
+  const minutesAgo = lastSeenMs ? Math.max(0, Math.round((Date.now() - lastSeenMs) / 60000)) : -1;
+  const onlineByHeartbeat = lastSeenMs > 0 && Date.now() - lastSeenMs <= 15 * 60000;
+  const online = /online/i.test(targetStatus) || (targetStatus === '' && onlineByHeartbeat);
+  out.activeDevice = {
+    id: targetId,
+    status: targetStatus || (online ? 'online (nga lastSeen)' : 'offline'),
+    model: target?.model || target?.brand || '',
+    lastSeen: lastSeenRaw,
+    heartbeatMinutesAgo: minutesAgo,
+    online,
+  };
 
   if (deviceId && deviceId !== targetId) {
     verdict.push(`SMS: TEXTBEE_DEVICE_ID në Supabase ("${deviceId}") NUK përputhet me pajisjen reale ("${targetId}") → zëvendësoje sekretin me id-në e saktë.`);
   }
-  if (!/online/i.test(targetStatus)) {
-    verdict.push(`SMS: telefoni-gateway është "${targetStatus || 'i panjohur'}" — duhet ONLINE. Hap aplikacionin TextBee në telefon, lidhu me internet, jepi leje SMS dhe lëre të hapur.`);
+  if (online) {
+    verdict.push(
+      minutesAgo >= 0
+        ? `SMS: gateway-i është ONLINE ✅ (telefoni u pa para ${minutesAgo} min) — nëse SMS prapë nuk shkon, problemi është te SIM/krediti ose te lejet e SMS në telefon.`
+        : 'SMS: gateway-i është ONLINE ✅ — nëse SMS prapë nuk shkon, problemi është te SIM/krediti ose te numri i marrësit.',
+    );
+  } else if (minutesAgo >= 0) {
+    verdict.push(`SMS: telefoni-gateway nuk raportohet online — u pa për herë të fundit para ${minutesAgo} minutash. Hap aplikacionin TextBee në telefon, lidhu me internet, jepi leje SMS dhe çaktivizo "battery optimization" për të.`);
   } else {
-    verdict.push('SMS: gateway-i është ONLINE ✅ — nëse SMS prapë nuk shkon, problemi është te SIM/krediti ose te numri i marrësit.');
+    verdict.push(`SMS: telefoni-gateway është "${targetStatus || 'i panjohur'}" — duhet ONLINE. Hap aplikacionin TextBee në telefon, lidhu me internet, jepi leje SMS dhe lëre të hapur.`);
   }
   return out;
 }
