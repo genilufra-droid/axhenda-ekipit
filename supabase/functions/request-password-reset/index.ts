@@ -246,6 +246,40 @@ async function sendTextBeeSms(phone: string, message: string, apiKey: string, de
   return { ok: res.ok, status: res.status, raw };
 }
 
+// Brevo refuzon (400) çdo dërgues që nuk është verifikuar në llogari. Kjo gjen
+// automatikisht dërguesin e parë të verifikuar, që email-i të mos mbetet i bllokuar.
+async function brevoVerifiedSender(apiKey: string): Promise<string> {
+  try {
+    const res = await timed('https://api.brevo.com/v3/senders', {
+      headers: { 'api-key': apiKey, Accept: 'application/json' },
+    });
+    if (!res.ok) return '';
+    const data: any = await res.json();
+    const list = Array.isArray(data?.senders) ? data.senders : [];
+    const active = list.find((s: any) => s?.email && s?.active !== false) || list[0];
+    return String(active?.email || '');
+  } catch {
+    return '';
+  }
+}
+
+// Resend lejon dërgim vetëm nga domain i verifikuar (përndryshe 403). Gjen
+// domain-in e verifikuar dhe ndërton adresën "from" që Resend e pranon.
+async function resendVerifiedFrom(apiKey: string): Promise<string> {
+  try {
+    const res = await timed('https://api.resend.com/domains', {
+      headers: { Authorization: 'Bearer ' + apiKey, Accept: 'application/json' },
+    });
+    if (!res.ok) return '';
+    const data: any = await res.json();
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const domain = list.find((d: any) => d?.name && d?.status === 'verified') || list.find((d: any) => d?.name);
+    return domain?.name ? `Axhenda Online <noreply@${domain.name}>` : '';
+  } catch {
+    return '';
+  }
+}
+
 async function sendResetEmail(toEmail: string, toName: string, code: string) {
   const subject = 'Kodi 6-shifror për rivendosjen e fjalëkalimit — Axhenda Online';
   const textContent =
@@ -268,23 +302,33 @@ async function sendResetEmail(toEmail: string, toName: string, code: string) {
   const senderEmail = (Deno.env.get('BREVO_SENDER_EMAIL') || Deno.env.get('RESEND_REPLY_TO') || 'biobes89@gmail.com').trim();
 
   if (brevoKey) {
-    try {
+    const brevoSend = async (sender: string) => {
       const res = await timed('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
         headers: { 'api-key': brevoKey, 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
-          sender: { name: 'Axhenda Online', email: senderEmail },
+          sender: { name: 'Axhenda Online', email: sender },
           to: [{ email: toEmail, name: toName || toEmail }],
-          replyTo: { email: senderEmail, name: 'Axhenda Online' },
+          replyTo: { email: sender, name: 'Axhenda Online' },
           subject,
           textContent,
           htmlContent,
         }),
       });
-      const raw = await res.text();
-      if (res.ok) return { ok: true, provider: 'brevo' };
-      console.error('BREVO_RESET_ERROR', res.status, raw);
-      errors.push(`Brevo (${res.status}): ${raw.slice(0, 180)}`);
+      return { ok: res.ok, status: res.status, raw: await res.text() };
+    };
+    try {
+      let out = await brevoSend(senderEmail);
+      if (!out.ok) {
+        console.error('BREVO_RESET_ERROR', out.status, out.raw);
+        const verified = await brevoVerifiedSender(brevoKey);
+        if (verified && verified.toLowerCase() !== senderEmail.toLowerCase()) {
+          out = await brevoSend(verified);
+          if (!out.ok) console.error('BREVO_RESET_VERIFIED_SENDER_ERROR', out.status, out.raw);
+        }
+      }
+      if (out.ok) return { ok: true, provider: 'brevo' };
+      errors.push(`Brevo (${out.status}): ${out.raw.slice(0, 180)}`);
     } catch (e) {
       errors.push(`Brevo: ${String(e)}`);
     }
@@ -294,12 +338,12 @@ async function sendResetEmail(toEmail: string, toName: string, code: string) {
   if (resendKey) {
     const rawFrom = (Deno.env.get('RESEND_FROM_EMAIL') || '').trim();
     const from = rawFrom || 'Axhenda Online <onboarding@resend.dev>';
-    try {
+    const resendSend = async (fromAddress: string) => {
       const res = await timed('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + resendKey, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          from,
+          from: fromAddress,
           to: [toEmail],
           reply_to: senderEmail,
           subject,
@@ -307,10 +351,20 @@ async function sendResetEmail(toEmail: string, toName: string, code: string) {
           html: htmlContent,
         }),
       });
-      const raw = await res.text();
-      if (res.ok) return { ok: true, provider: 'resend' };
-      console.error('RESEND_RESET_ERROR', res.status, raw);
-      errors.push(`Resend (${res.status}): ${raw.slice(0, 180)}`);
+      return { ok: res.ok, status: res.status, raw: await res.text() };
+    };
+    try {
+      let out = await resendSend(from);
+      if (!out.ok) {
+        console.error('RESEND_RESET_ERROR', out.status, out.raw);
+        const verified = await resendVerifiedFrom(resendKey);
+        if (verified && verified !== from) {
+          out = await resendSend(verified);
+          if (!out.ok) console.error('RESEND_RESET_VERIFIED_DOMAIN_ERROR', out.status, out.raw);
+        }
+      }
+      if (out.ok) return { ok: true, provider: 'resend' };
+      errors.push(`Resend (${out.status}): ${out.raw.slice(0, 180)}`);
     } catch (e) {
       errors.push(`Resend: ${String(e)}`);
     }

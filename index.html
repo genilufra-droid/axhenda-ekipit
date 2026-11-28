@@ -2686,7 +2686,19 @@ async function notifyTaskChannels(task){
   if(error||data?.error){toast('Njoftimi dështoi: '+(data?.error||error?.message||'gabim'),'err');return;}
   const results=Array.isArray(data.result)?data.result:[data.result||{}];
   const countStatus=(channel,status)=>results.filter(item=>item&&item[channel]===status).length;
-  toast('Njoftimet për '+results.length+' punonjës: Chat '+countStatus('chat','sent')+' të dërguara, SMS '+countStatus('sms','sent')+' të dërguara, Email '+countStatus('email','sent')+' të dërguara','ok');
+  const summary='Njoftimet për '+results.length+' punonjës: Chat '+countStatus('chat','sent')+' të dërguara, SMS '+countStatus('sms','sent')+' të dërguara, Email '+countStatus('email','sent')+' të dërguara';
+  // Shfaq arsyen reale kur një kanal dështon ose anashkalohet (numri/email-i mungon, TextBee offline, dërguesi i paverifikuar...)
+  const channelIssue=(channel)=>{
+    const failed=results.find(item=>item&&item[channel]==='failed');
+    if(failed)return String(failed[channel+'_error']||'dështoi');
+    const skipped=results.find(item=>item&&item[channel]==='skipped'&&item[channel+'_reason']);
+    if(skipped)return String(skipped[channel+'_reason']);
+    return '';
+  };
+  const smsIssue=channelIssue('sms'),mailIssue=channelIssue('email');
+  const problems=[smsIssue?'SMS → '+smsIssue:'',mailIssue?'Email → '+mailIssue:''].filter(Boolean);
+  if(problems.length)toast(summary+'  ⚠ '+problems.join('  |  '),'err');
+  else toast(summary,'ok');
 }
 function addTask(){
   if(cloud.role!=='owner'){toast('Vetëm pronari mund të shtojë detyra','err');return;}
@@ -3329,6 +3341,19 @@ $('#smsFromTask').addEventListener('click',()=>{
 });
 $('#smsSend').addEventListener('click',sendSms);
 $('#smsSendAll').addEventListener('click',sendSmsAll);
+// Kthen arsyen reale të dështimit të SMS në shqip (nga përgjigja e serverit / TextBee),
+// që përdoruesi të mos shohë vetëm "gabim" por të dijë çfarë duhet rregulluar.
+function smsFailReason(res,status,url){
+  const raw=String((res&&(res.error||res.message||res.detail))||'').trim();
+  let why=raw||('Serveri ktheu HTTP '+status);
+  if(!raw&&(status===401||status===403))why='TEXTBEE_API_KEY është i pavlefshëm ose i skaduar (HTTP '+status+')';
+  if(status===404&&/device/i.test(raw))why='TEXTBEE_DEVICE_ID nuk gjendet në llogarinë TextBee — kontrollo ID-në e pajisjes (gateway)';
+  if(/offline|not connected|gateway is not|device not/i.test(raw))why='Telefoni-gateway i TextBee nuk është online: hap aplikacionin TextBee në telefon, lidhu me internet dhe riprovo';
+  if(/nuk është konfiguruar|not configured/i.test(raw))why=raw+' — vendos TEXTBEE_API_KEY dhe TEXTBEE_DEVICE_ID te Supabase → Edge Functions → Secrets';
+  if(/insufficient|credit|balance|quota/i.test(raw))why='Kredi/bilanc i pamjaftueshëm te shërbimi SMS: '+raw;
+  if((status===502||status===503)&&raw)why='Shërbimi SMS nuk u përgjigj (HTTP '+status+'): '+raw;
+  return why.slice(0,240);
+}
 async function sendSmsAll(){
   if(cloud.role!=='owner'){toast('Vetëm pronari mund të dërgojë SMS te të gjithë','err');return;}
   const body=$('#smsBody').value.trim();
@@ -3346,8 +3371,9 @@ async function sendSmsAll(){
     const r=await fetch(proxy,{method:'POST',headers,body:JSON.stringify({recipients,message:body})});
     const result=await r.json().catch(()=>({}));
     const entry={id:uid(),to:recipients.join(', '),body,at:Date.now(),status:r.ok?'sent':'fail'};
+    if(!r.ok)entry.error=smsFailReason(result,r.status,proxy);
     state.sms.unshift(entry);save();renderSms();
-    if(!r.ok) throw new Error(result.error||result.message||'SMS API ktheu gabim');
+    if(!r.ok) throw new Error(entry.error||result.error||result.message||'SMS API ktheu gabim');
     $('#smsBody').value='';toast('SMS u fut në queue për '+recipients.length+' punonjës ✓','ok');
   }catch(e){toast('Dërgimi masiv dështoi: '+e.message,'err');}
 }
@@ -3362,16 +3388,24 @@ async function sendSms(){
   const entry={id:uid(),to,body,at:Date.now(),status:'sim'};
   if(proxy){
     try{const r=await fetch(proxy,{method:'POST',headers:{'Content-Type':'application/json',apikey:CLOUD_DEFAULT.key,Authorization:'Bearer '+CLOUD_DEFAULT.key},body:JSON.stringify({recipients:[to],message:body})});
-      entry.status=r.ok?'sent':'fail';toast(r.ok?'SMS u dërgua përmes proxy ✓':'Proxy ktheu gabim',r.ok?'ok':'err');
-    }catch(e){entry.status='fail';toast('Nuk u lidh me proxy-n','err');}
+      const res=await r.json().catch(()=>({}));
+      entry.status=r.ok?'sent':'fail';
+      if(r.ok){toast('SMS u dërgua përmes proxy ✓','ok');}
+      else{
+        entry.error=smsFailReason(res,r.status,proxy);
+        toast('SMS dështoi: '+entry.error,'err');
+      }
+    }catch(e){entry.status='fail';entry.error='Nuk u lidh me proxy-n ('+String(e.message||e)+')'+(state.cfg.tbProxy?' — fusha Proxy URL te Konfigurimi SMS ka adresë të gabuar; fshije dhe ruaj përsëri.':'');toast(entry.error,'err');}
   }else if(key){
     try{
       const url='https://api.textbee.dev/api/v1/gateway/send-sms';
       const r=await fetch(url,{method:'POST',headers:{'x-api-key':key,'Content-Type':'application/json'},
         body:JSON.stringify({recipients:[to],message:body,...(device?{deviceId:device}:{})})});
+      const res=await r.json().catch(()=>({}));
       entry.status=r.ok?'sent':'fail';
-      toast(r.ok?'SMS u dërgua përmes textbee ✓':'textbee ktheu gabim',r.ok?'ok':'err');
-    }catch(e){entry.status='fail';toast('Bllokuar nga browser (CORS). Përdor Proxy URL.','err');}
+      if(r.ok){toast('SMS u dërgua përmes textbee ✓','ok');}
+      else{entry.error=smsFailReason(res,r.status,url);toast('SMS dështoi: '+entry.error,'err');}
+    }catch(e){entry.status='fail';entry.error='Bllokuar nga browser (CORS): '+String(e.message||e);toast(entry.error+' Përdor Proxy URL.','err');}
   }else{toast('SMS u simulua (vendos textbee API Key për dërgim real)');}
   state.sms.unshift(entry);save();renderSms();$('#smsBody').value='';
 }
@@ -3380,8 +3414,8 @@ function renderSms(){
   const q=($('#smsSearch')?.value||'').toLowerCase();
   const lbl={sent:'Dërguar',fail:'Dështoi',sim:'Simuluar'};
   const rows=state.sms.filter(s=>(s.to+' '+s.body+' '+(lbl[s.status]||'')).toLowerCase().includes(q));
-  el.innerHTML=rows.length?rows.map((s,i)=>`<tr data-sms-row="${i}"><td>${esc(s.to)}</td><td>${esc(s.body)}</td><td>${dt(s.at)}</td><td><span class="st ${s.status}">${lbl[s.status]}</span></td></tr>`).join(''):'<tr><td colspan="4">Asnjë SMS.</td></tr>';
-  $$('#smsLog [data-sms-row]').forEach((r,i)=>r.onclick=()=>{const s=rows[i];alert('Marrësi: '+s.to+'\n\nMesazhi: '+s.body+'\n\nData: '+dt(s.at)+'\nStatusi: '+lbl[s.status]);});
+  el.innerHTML=rows.length?rows.map((s,i)=>`<tr data-sms-row="${i}"><td>${esc(s.to)}</td><td>${esc(s.body)}</td><td>${dt(s.at)}</td><td><span class="st ${s.status}"${s.error?' title="'+esc(s.error)+'"':''}>${lbl[s.status]}</span></td></tr>`).join(''):'<tr><td colspan="4">Asnjë SMS.</td></tr>';
+  $$('#smsLog [data-sms-row]').forEach((r,i)=>r.onclick=()=>{const s=rows[i];alert('Marrësi: '+s.to+'\n\nMesazhi: '+s.body+'\n\nData: '+dt(s.at)+'\nStatusi: '+lbl[s.status]+(s.error?'\n\nArsyeja e dështimit: '+s.error:''));});
 }
 
 /* SEED */

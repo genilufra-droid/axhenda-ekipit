@@ -42,6 +42,40 @@ function cleanRealEmail(raw: unknown): string {
   return e;
 }
 
+// Brevo refuzon (400) çdo dërgues të pavërtetuar; gjen dërguesin e verifikuar në llogari.
+async function brevoVerifiedSender(apiKey: string): Promise<string> {
+  try {
+    const res = await fetch('https://api.brevo.com/v3/senders', {
+      headers: { 'api-key': apiKey, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return '';
+    const data: any = await res.json();
+    const list = Array.isArray(data?.senders) ? data.senders : [];
+    const active = list.find((s: any) => s?.email && s?.active !== false) || list[0];
+    return String(active?.email || '');
+  } catch {
+    return '';
+  }
+}
+
+// Resend dërgon vetëm nga domain i verifikuar (përndryshe 403); ndërton "from" të vlefshëm.
+async function resendVerifiedFrom(apiKey: string): Promise<string> {
+  try {
+    const res = await fetch('https://api.resend.com/domains', {
+      headers: { Authorization: 'Bearer ' + apiKey, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return '';
+    const data: any = await res.json();
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const domain = list.find((d: any) => d?.name && d?.status === 'verified') || list.find((d: any) => d?.name);
+    return domain?.name ? `Axhenda Online <noreply@${domain.name}>` : '';
+  } catch {
+    return '';
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ error: 'Vetëm POST lejohet' }, 405);
@@ -162,54 +196,99 @@ Deno.serve(async (req: Request) => {
           result.sms = 'sent';
         } else {
           result.sms = 'failed';
-          result.sms_error = smsBody;
+          let detail = smsBody;
+          try {
+            const parsed = JSON.parse(smsBody);
+            detail = String(parsed?.message || parsed?.error || smsBody);
+          } catch {
+            // mbaj tekstin origjinal
+          }
+          const gatewayIssue = /offline|not connected|gateway|device/i.test(detail);
+          result.sms_error =
+            `TextBee (${smsResponse.status}): ${detail.slice(0, 180)}` +
+            (gatewayIssue ? ' — telefoni-gateway i TextBee duhet të jetë i hapur dhe online.' : '');
         }
       } else {
         result.sms_reason = !phone ? 'Numri i telefonit mungon' : 'TextBee nuk është konfiguruar';
       }
 
       if (email && (brevoApiKey || resendApiKey)) {
+        const mailSubject = 'Detyrë e re nga Axhenda Online';
+        const mailText = `Përshëndetje ${person.display_name || ''},\n\n${message}\n\nKoordinator: ${coordinatorName}`;
         let emailSent = false;
-        let lastErr = '';
+        const errs: string[] = [];
+
         if (brevoApiKey) {
-          const emailResponse = await fetch('https://api.brevo.com/v3/smtp/email', {
-            method: 'POST',
-            headers: { 'api-key': brevoApiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({
-              sender: { name: 'Axhenda Online', email: senderEmail },
-              to: [{ email, name: person.display_name || person.username || '' }],
-              replyTo: { email: senderEmail },
-              subject: 'Detyrë e re nga Axhenda Online',
-              textContent: `Përshëndetje ${person.display_name || ''},\n\n${message}\n\nKoordinator: ${coordinatorName}`,
-            }),
-            signal: AbortSignal.timeout(15000),
-          });
-          const emailBody = await emailResponse.text();
-          if (emailResponse.ok) emailSent = true;
-          else lastErr = emailBody;
+          const brevoSend = async (sender: string) => {
+            const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+              method: 'POST',
+              headers: { 'api-key': brevoApiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({
+                sender: { name: 'Axhenda Online', email: sender },
+                to: [{ email, name: person.display_name || person.username || '' }],
+                replyTo: { email: sender },
+                subject: mailSubject,
+                textContent: mailText,
+              }),
+              signal: AbortSignal.timeout(15000),
+            });
+            return { ok: res.ok, status: res.status, raw: await res.text() };
+          };
+          try {
+            let out = await brevoSend(senderEmail);
+            if (!out.ok) {
+              console.error('BREVO_NOTIFY_ERROR', out.status, out.raw);
+              const verified = await brevoVerifiedSender(brevoApiKey);
+              if (verified && verified.toLowerCase() !== senderEmail.toLowerCase()) {
+                out = await brevoSend(verified);
+                if (!out.ok) console.error('BREVO_NOTIFY_VERIFIED_SENDER_ERROR', out.status, out.raw);
+              }
+            }
+            if (out.ok) emailSent = true;
+            else errs.push(`Brevo (${out.status}): ${out.raw.slice(0, 160)}`);
+          } catch (e) {
+            errs.push(`Brevo: ${String(e)}`);
+          }
         }
+
         if (!emailSent && resendApiKey) {
           const from = (Deno.env.get('RESEND_FROM_EMAIL') || '').trim() || 'Axhenda Online <onboarding@resend.dev>';
-          const resendRes = await fetch('https://api.resend.com/emails', {
-            method: 'POST',
-            headers: { Authorization: 'Bearer ' + resendApiKey, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              from,
-              to: [email],
-              reply_to: senderEmail,
-              subject: 'Detyrë e re nga Axhenda Online',
-              text: `Përshëndetje ${person.display_name || ''},\n\n${message}\n\nKoordinator: ${coordinatorName}`,
-            }),
-            signal: AbortSignal.timeout(15000),
-          });
-          const resendBody = await resendRes.text();
-          if (resendRes.ok) emailSent = true;
-          else lastErr = resendBody;
+          const resendSend = async (fromAddress: string) => {
+            const res = await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + resendApiKey, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                from: fromAddress,
+                to: [email],
+                reply_to: senderEmail,
+                subject: mailSubject,
+                text: mailText,
+              }),
+              signal: AbortSignal.timeout(15000),
+            });
+            return { ok: res.ok, status: res.status, raw: await res.text() };
+          };
+          try {
+            let out = await resendSend(from);
+            if (!out.ok) {
+              console.error('RESEND_NOTIFY_ERROR', out.status, out.raw);
+              const verified = await resendVerifiedFrom(resendApiKey);
+              if (verified && verified !== from) {
+                out = await resendSend(verified);
+                if (!out.ok) console.error('RESEND_NOTIFY_VERIFIED_DOMAIN_ERROR', out.status, out.raw);
+              }
+            }
+            if (out.ok) emailSent = true;
+            else errs.push(`Resend (${out.status}): ${out.raw.slice(0, 160)}`);
+          } catch (e) {
+            errs.push(`Resend: ${String(e)}`);
+          }
         }
+
         if (emailSent) result.email = 'sent';
         else {
           result.email = 'failed';
-          result.email_error = lastErr;
+          result.email_error = errs.join(' | ');
         }
       } else {
         result.email_reason = !email ? 'Email-i mungon' : 'Shërbimi i email-it nuk është konfiguruar';
