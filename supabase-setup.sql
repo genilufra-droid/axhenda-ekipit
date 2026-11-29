@@ -252,3 +252,159 @@ create policy "settings_public_rw"
 -- SHËNIM: Pas ekzekutimit të seksionit 12, pronari mund të konfigurojë
 -- numrin e WhatsApp dhe URL-në e SMS API nga "👥 Punonjësit → ⚙️ Cilësimet SMS".
 -- Për Edge Function-in e SMS-it shih: supabase/functions/send-sms/README.md
+
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- === SEKSIONI 13: PROFILET E PËRDORUESVE + RIVENDOSJA E FJALËKALIMIT ===
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Këto dy tabela i përdorin: login/rolet (owner/employee), asistenti me avatar,
+-- njoftimet (SMS/Email) dhe rrjedha "Kam harruar password-in".
+-- (I sigurt për t'u ekzekutuar disa herë — nuk jep gabim.)
+
+create table if not exists public.profiles (
+  id                   uuid primary key references auth.users(id) on delete cascade,
+  role                 text not null default 'employee',
+  display_name         text,
+  username             text,
+  phone                text,
+  notification_email   text,
+  must_change_password boolean not null default false,
+  created_at           timestamptz not null default now()
+);
+alter table public.profiles enable row level security;
+
+drop policy if exists "profiles_select_authenticated" on public.profiles;
+create policy "profiles_select_authenticated"
+  on public.profiles for select
+  to authenticated
+  using (true);
+drop policy if exists "profiles_update_own" on public.profiles;
+create policy "profiles_update_own"
+  on public.profiles for update
+  to authenticated
+  using (id = auth.uid()) with check (id = auth.uid());
+drop policy if exists "profiles_insert_own" on public.profiles;
+create policy "profiles_insert_own"
+  on public.profiles for insert
+  to authenticated
+  with check (id = auth.uid());
+
+-- Kodi 6-shifror i rivendosjes (SMS/Email). E lexon/shkruan VETËM service role
+-- (Edge Functions), prandaj RLS është i aktivizuar PA asnjë politikë për anon.
+create table if not exists public.password_reset_tokens (
+  id         uuid primary key default gen_random_uuid(),
+  user_id    uuid not null,
+  channel    text not null,
+  destination text not null,
+  token_hash text not null,
+  attempts   integer not null default 0,
+  used_at    timestamptz,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists password_reset_tokens_user_idx
+  on public.password_reset_tokens (user_id, channel, used_at);
+alter table public.password_reset_tokens enable row level security;
+
+-- Profil automatik për çdo përdorues të ri (nuk mbishkruan atë që krijon
+-- Edge Function "create-employee", falë ON CONFLICT DO NOTHING).
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+  insert into public.profiles (id, role, display_name, username, phone, notification_email)
+  values (
+    new.id,
+    coalesce(new.raw_user_meta_data ->> 'role', 'employee'),
+    coalesce(new.raw_user_meta_data ->> 'display_name', split_part(coalesce(new.email, ''), '@', 1)),
+    new.raw_user_meta_data ->> 'username',
+    new.raw_user_meta_data ->> 'phone',
+    new.raw_user_meta_data ->> 'notification_email'
+  )
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- === SEKSIONI 14: CHAT 1:1 + SKEDARËT E BISEDAVE (për klonim të plotë) ===
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Tabela e mesazheve dhe bucket-i i skedarëve, që chat-i si WhatsApp të punojë
+-- edhe në një projekt krejtësisht të ri. (I sigurt për t'u ekzekutuar disa herë.)
+
+create table if not exists public.chat_messages (
+  id           uuid primary key default gen_random_uuid(),
+  sender_id    uuid not null,
+  recipient_id uuid,
+  message      text not null default '',
+  file_path    text,
+  file_name    text,
+  file_type    text,
+  file_size    bigint,
+  is_read      boolean not null default false,
+  created_at   timestamptz not null default now()
+);
+create index if not exists chat_messages_order_idx on public.chat_messages (created_at);
+create index if not exists chat_messages_read_idx on public.chat_messages (recipient_id, sender_id, is_read);
+alter table public.chat_messages enable row level security;
+
+drop policy if exists "chat_select_authenticated" on public.chat_messages;
+create policy "chat_select_authenticated"
+  on public.chat_messages for select
+  to authenticated
+  using (true);
+drop policy if exists "chat_insert_own" on public.chat_messages;
+create policy "chat_insert_own"
+  on public.chat_messages for insert
+  to authenticated
+  with check (sender_id = auth.uid());
+drop policy if exists "chat_delete_own" on public.chat_messages;
+create policy "chat_delete_own"
+  on public.chat_messages for delete
+  to authenticated
+  using (sender_id = auth.uid());
+drop policy if exists "chat_update_read_receipt" on public.chat_messages;
+create policy "chat_update_read_receipt"
+  on public.chat_messages for update
+  to authenticated
+  using (recipient_id = auth.uid()) with check (recipient_id = auth.uid());
+
+-- Realtime për read receipts / typing në chat
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_messages'
+  ) then
+    alter publication supabase_realtime add table public.chat_messages;
+  end if;
+end $$;
+
+-- Bucket privat për skedarët e dërguar në chat
+insert into storage.buckets (id, name, public)
+values ('chat-files', 'chat-files', false)
+on conflict (id) do nothing;
+
+drop policy if exists "chat_files_select_authenticated" on storage.objects;
+create policy "chat_files_select_authenticated"
+  on storage.objects for select
+  to authenticated
+  using (bucket_id = 'chat-files');
+drop policy if exists "chat_files_insert_own_folder" on storage.objects;
+create policy "chat_files_insert_own_folder"
+  on storage.objects for insert
+  to authenticated
+  with check (bucket_id = 'chat-files' and (storage.foldername(name))[1] = auth.uid()::text);
+drop policy if exists "chat_files_delete_own_folder" on storage.objects;
+create policy "chat_files_delete_own_folder"
+  on storage.objects for delete
+  to authenticated
+  using (bucket_id = 'chat-files' and (storage.foldername(name))[1] = auth.uid()::text);
