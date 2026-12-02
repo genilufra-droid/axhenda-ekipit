@@ -1134,12 +1134,12 @@ test('the visible avatar card greets the actual logged-in user (owner or employe
   const otherOwner=setup({AvatarAssistant:AvatarModule,role:'owner',userName:'Gentian Lufra'});
   otherOwner.$('#assistantOpenCard').onclick();
   assert.ok(otherOwner.$('#assistantStage').classList.contains('show'),'owner opens avatar window');
-  assert.equal(otherOwner.$('#assistantStageText').textContent,'Përshëndetje Gentian Lufra! Çfarë detyre do të shkruajmë?');
+  assert.match(otherOwner.$('#assistantStageText').textContent,/^(Mirëmëngjes|Mirëdita|Mirëmbrëma), Gentian Lufra! Çfarë detyre do të shkruajmë sot\?$/);
 
   const anonOwner=setup({AvatarAssistant:AvatarModule,role:'owner'});
   anonOwner.$('#lblOwn').textContent='Besnik Koci'; // even if stale label existed, fallback ignores hardcoded name
   anonOwner.$('#assistantOpenCard').onclick();
-  assert.equal(anonOwner.$('#assistantStageText').textContent,'Përshëndetje! Çfarë detyre do të shkruajmë?');
+  assert.match(anonOwner.$('#assistantStageText').textContent,/^(Mirëmëngjes|Mirëdita|Mirëmbrëma)! Çfarë detyre do të shkruajmë sot\?$/);
 
   const empApp=setup({
     AvatarAssistant:AvatarModule,
@@ -1152,9 +1152,9 @@ test('the visible avatar card greets the actual logged-in user (owner or employe
   });
   empApp.$('#assistantOpenCard').onclick();
   assert.ok(empApp.$('#assistantStage').classList.contains('show'),'employee opens identical avatar stage');
-  assert.equal(
+  assert.match(
     empApp.$('#assistantStageText').textContent,
-    'Përshëndetje Dorjela Daja! Ke 1 detyrë në pritje. Cilën detyrë do të pranosh, raportosh ose shënosh të kryer?',
+    /^(Mirëmëngjes|Mirëdita|Mirëmbrëma), Dorjela Daja! Ke 1 detyrë në pritje. Cilën detyrë do të pranosh, raportosh ose shënosh të kryer\?$/,
   );
 
   const guestApp=setup({AvatarAssistant:AvatarModule,role:'guest'});
@@ -1208,7 +1208,7 @@ test('full employee avatar flow: greets Dorjela Daja, auto-listens, reads tasks 
   // 1. Employee taps avatar card -> hears personalized Albanian greeting with her open task count
   app.$('#assistantOpenCard').onclick();
   await tick();await tick();await tick();await tick();
-  assert.equal(spokenCalls[0],'Përshëndetje Dorjela Daja! Ke 2 detyra në pritje. Cilën detyrë do të pranosh, raportosh ose shënosh të kryer?');
+  assert.match(spokenCalls[0],/^(Mirëmëngjes|Mirëdita|Mirëmbrëma), Dorjela Daja! Ke 2 detyra në pritje. Cilën detyrë do të pranosh, raportosh ose shënosh të kryer\?$/);
   app.audioEl.onended();
   await tick();await tick();await tick();await tick();
   assert.equal(app.$('#assistantStagePill').textContent,'Po dëgjoj…');
@@ -1278,7 +1278,7 @@ test('full owner avatar flow: greets Besnik Koci aloud in Albanian, auto-listens
   // 1. Owner taps the visible avatar card -> greets Besnik Koci aloud via assistant-speak
   app.$('#assistantOpenCard').onclick();
   await tick();await tick();await tick();await tick();
-  assert.equal(spokenCalls[0],'Përshëndetje Besnik Koci! Çfarë detyre do të shkruajmë?');
+  assert.match(spokenCalls[0],/^(Mirëmëngjes|Mirëdita|Mirëmbrëma), Besnik Koci! Çfarë detyre do të shkruajmë sot\?$/);
   assert.ok(app.audioEl&&typeof app.audioEl.onended==='function','WAV audio is playing greeting');
 
   // 2. Greeting finishes -> microphone opens automatically without needing another click
