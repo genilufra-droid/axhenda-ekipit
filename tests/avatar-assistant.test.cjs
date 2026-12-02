@@ -236,15 +236,17 @@ function windowFor(speakImpl,name=''){
 const draft={title:'Përgatit raportin',assignee:'Arben Kola',due:'2026-10-30',priority:'Lart'};
 
 test('greeting speaks aloud in Albanian with the owner name',async()=>{
-  assert.equal(Avatar.greeting('Besnik Koci'),'Përshëndetje Besnik Koci! Çfarë detyre do të shkruajmë?');
-  assert.equal(Avatar.greeting(''),'Përshëndetje! Çfarë detyre do të shkruajmë?');
+  assert.equal(Avatar.greeting('Besnik Koci',{hour:9}),'Mirëmëngjes, Besnik Koci! Çfarë detyre do të shkruajmë sot?');
+  assert.equal(Avatar.greeting('Besnik Koci',{hour:14}),'Mirëdita, Besnik Koci! Çfarë detyre do të shkruajmë sot?');
+  assert.equal(Avatar.greeting('Besnik Koci',{hour:21}),'Mirëmbrëma, Besnik Koci! Çfarë detyre do të shkruajmë sot?');
+  assert.equal(Avatar.greeting('',{hour:9}),'Mirëmëngjes! Çfarë detyre do të shkruajmë sot?');
   const w=windowFor(()=>Promise.resolve('server'),'Besnik Koci');
   const p=w.win.greet();
   assert.ok(w.els.stage.classList.contains('show'));
   assert.equal(w.win.state,'speaking');
   assert.equal(w.els.pill.textContent,'Po flas');
-  assert.equal(w.els.chat.textContent,'Përshëndetje Besnik Koci! Çfarë detyre do të shkruajmë?');
-  assert.equal(w.spoken[0],'Përshëndetje Besnik Koci! Çfarë detyre do të shkruajmë?');
+  assert.match(w.els.chat.textContent,/^(Mirëmëngjes|Mirëdita|Mirëmbrëma), Besnik Koci! Çfarë detyre do të shkruajmë sot\?$/);
+  assert.match(w.spoken[0],/^(Mirëmëngjes|Mirëdita|Mirëmbrëma), Besnik Koci! Çfarë detyre do të shkruajmë sot\?$/);
   assert.equal(await p,'server');
   assert.equal(w.win.state,'idle');
   assert.equal(w.els.pill.textContent,'Klikoni për të thënë një detyrë');
@@ -271,7 +273,7 @@ test('speaker prefers WAV media element when provided and falls back to AudioCon
 test('opening shows the window with a greeting and unlocks audio',()=>{
   const w=windowFor();w.win.open();
   assert.ok(w.els.stage.classList.contains('show'));assert.equal(w.win.state,'idle');
-  assert.match(w.els.chat.textContent,/Përshëndetje/);assert.equal(w.unlocks,1);
+  assert.match(w.els.chat.textContent,/(Mirëmëngjes|Mirëdita|Mirëmbrëma)/);assert.equal(w.unlocks,1);
 });
 test('listening, live words and thinking drive the status and the avatar',()=>{
   const w=windowFor();w.win.beforeListen();w.win.listening();
@@ -391,7 +393,7 @@ test('all 7 avatar design states (Fillimi, Po dëgjoj, Po përgatis, Po flet, He
   // 1. Fillimi
   win.open();
   assert.equal(els.pill.textContent, 'Klikoni për të thënë një detyrë');
-  assert.equal(els.chat.textContent, 'Përshëndetje Besnik Koci! Çfarë detyre do të shkruajmë?');
+  assert.match(els.chat.textContent, /^(Mirëmëngjes|Mirëdita|Mirëmbrëma), Besnik Koci! Çfarë detyre do të shkruajmë sot\?$/);
   assert.equal(els.chatTime.textContent, '10:58 PM');
   assert.equal(els.clearBtn.classList.contains('show'), false, 'trash hidden before conversation starts');
 
@@ -437,19 +439,19 @@ test('all 7 avatar design states (Fillimi, Po dëgjoj, Po përgatis, Po flet, He
   assert.equal(els.liveField.value, '');
   assert.equal(els.bubble.classList.contains('error'), false);
   assert.equal(els.clearBtn.classList.contains('show'), false);
-  assert.equal(els.chat.textContent, 'Përshëndetje Besnik Koci! Çfarë detyre do të shkruajmë?');
+  assert.match(els.chat.textContent, /^(Mirëmëngjes|Mirëdita|Mirëmbrëma), Besnik Koci! Çfarë detyre do të shkruajmë sot\?$/);
 });
 
 test('dynamic greeting & employee mode greet the actual logged-in user and read/confirm employee tasks', async () => {
-  assert.equal(Avatar.greeting('Gentian Lufra'), 'Përshëndetje Gentian Lufra! Çfarë detyre do të shkruajmë?');
-  assert.equal(Avatar.greeting(''), 'Përshëndetje! Çfarë detyre do të shkruajmë?');
+  assert.equal(Avatar.greeting('Gentian Lufra', {hour: 8}), 'Mirëmëngjes, Gentian Lufra! Çfarë detyre do të shkruajmë sot?');
+  assert.equal(Avatar.greeting('', {hour: 8}), 'Mirëmëngjes! Çfarë detyre do të shkruajmë sot?');
   assert.equal(
-    Avatar.greeting('Dorjela Daja', { role: 'employee', openCount: 2 }),
-    'Përshëndetje Dorjela Daja! Ke 2 detyra në pritje. Cilën detyrë do të pranosh, raportosh ose shënosh të kryer?',
+    Avatar.greeting('Dorjela Daja', { role: 'employee', openCount: 2, hour: 8 }),
+    'Mirëmëngjes, Dorjela Daja! Ke 2 detyra në pritje. Cilën detyrë do të pranosh, raportosh ose shënosh të kryer?',
   );
   assert.equal(
-    Avatar.greeting('Kledis Doga', { role: 'employee', openCount: 0 }),
-    'Përshëndetje Kledis Doga! Aktualisht nuk ke detyra në pritje. Si mund të të ndihmoj?',
+    Avatar.greeting('Kledis Doga', { role: 'employee', openCount: 0, hour: 8 }),
+    'Mirëmëngjes, Kledis Doga! Aktualisht nuk ke detyra në pritje. Si mund të të ndihmoj sot?',
   );
 
   const listText = Avatar.summarizeEmployeeTasks([
@@ -463,3 +465,49 @@ test('dynamic greeting & employee mode greet the actual logged-in user and read/
   assert.match(doneSummary, /Konfirmo veprimin/);
 });
 
+test('Diella-style: salutation follows the hour and simple questions are answered from live data', () => {
+  assert.equal(Avatar.partOfDay(4), 'Mirëmbrëma');
+  assert.equal(Avatar.partOfDay(5), 'Mirëmëngjes');
+  assert.equal(Avatar.partOfDay(11), 'Mirëmëngjes');
+  assert.equal(Avatar.partOfDay(12), 'Mirëdita');
+  assert.equal(Avatar.partOfDay(16), 'Mirëdita');
+  assert.equal(Avatar.partOfDay(17), 'Mirëmbrëma');
+
+  const ownerCtx = {
+    role: 'owner',
+    openTasks: [
+      { id: 'a', title: 'Përgatit raportin', done: false },
+      { id: 'b', title: 'Thirr klientin', done: false },
+    ],
+    now: new Date(2026, 5, 15, 10, 30),
+  };
+  assert.match(
+    Avatar.answerQuestion('sa detyra janë të hapura?', ownerCtx),
+    /Ekipi ka 2 detyra të hapura: Përgatit raportin; Thirr klientin\./,
+  );
+  assert.match(Avatar.answerQuestion('Faleminderit shumë!', ownerCtx), /Me kënaqësi/);
+  assert.match(Avatar.answerQuestion('sa është ora?', ownerCtx), /e hënë, 15 qershor 2026, ora 10:30\./);
+  assert.match(Avatar.answerQuestion('çfarë mund të bësh?', ownerCtx), /asistentja e Axhendës/);
+  assert.match(Avatar.answerQuestion('mirupafshim', ownerCtx), /Mirupafshim/);
+  assert.equal(Avatar.answerQuestion('shkruaj detyrën për faturat e mujore', ownerCtx), null);
+
+  const empCtx = {
+    role: 'employee',
+    myTasks: [{ id: 'x', title: 'Raporti i shitjeve', due: '', done: false }],
+    today: '2026-06-15',
+  };
+  assert.match(Avatar.answerQuestion('çfarë detyrash kam?', empCtx), /Ke 1 detyrë në pritje: 1\. Raporti i shitjeve/);
+  assert.equal(Avatar.answerQuestion('sa detyra ka ekipi?', empCtx), null);
+
+  assert.match(Avatar.guidance('owner'), /Nuk jam e sigurt që e kuptova saktë/);
+  assert.match(Avatar.guidance('employee'), /lexoj detyrat e tua/);
+});
+
+test('index.html answers simple questions via AvatarAssistant and explains Edge Function failures in Albanian', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  assert.match(html, /AvatarAssistant\.answerQuestion\(text,/, 'process() must intercept simple questions');
+  assert.match(html, /AvatarAssistant\.guidance\('owner'\)/, 'empty drafts must get Diella-style orientation');
+  assert.match(html, /Edge Function në Supabase nuk u përgjigj si duhet/, 'edge errors must be explained in Albanian');
+});

@@ -1796,6 +1796,11 @@ function showVoiceDraft(raw,data=null,source='Përpunim lokal — AI nuk u përd
   // An empty transcript must never open the confirmation window.
   if(!transcript){assistantStatus('Nuk u kap tekst. Provo përsëri ose shkruaj kërkesën.');return false;}
   voiceDraft=data?TaskAssistant.normalize(data,raw,assistantPeople()):TaskAssistant.parse(transcript,assistantPeople());
+  // Kur nga zëri nuk del asnjë titull detyre, asistentja orienton
+  // me fjalë të thjeshta në vend të një draft-i bosh.
+  if(!voiceDraft.title&&typeof AvatarAssistant!=='undefined'&&AvatarAssistant.guidance){
+    assistantStatus(AvatarAssistant.guidance('owner'));
+  }
   voiceDraftComposerPrefix=composerPrefix;
   assistantReturnFocus=document.activeElement;
   $('#voiceDraftHeading').textContent='Konfirmo dërgimin';
@@ -2288,6 +2293,10 @@ $('#voiceConfirm').onclick=()=>{
   /* Turn whatever the platform gave us into a short, honest Albanian reason. */
   async function explainFailure(error){
     if(error&&typeof error.assistantMessage==='string'&&error.assistantMessage)return error.assistantMessage;
+    const em=String((error&&error.message)||'');
+    // Mesazhet e papërpunuara "Edge ..." të supabase-js kthehen në udhëzim të qartë në shqip
+    if(/edge function returned a non-2xx/i.test(em)&&!(error&&error.context))return 'Edge Function në Supabase nuk u përgjigj si duhet. Hap Supabase → Edge Functions, kontrollo që funksioni të jetë i deployuar dhe pa gabim, pastaj provo përsëri.';
+    if(/failed to send request to edge function|fetch failed|networkerror|network error/i.test(em))return 'Lidhja me Edge Function dështoi (rrjeti ose funksioni jashtë). Kontrollo internetin dhe te Supabase → Edge Functions statusin e funksionit.';
     const context=error&&error.context;
     if(context&&typeof context==='object'){
       try{
@@ -2347,6 +2356,26 @@ $('#voiceConfirm').onclick=()=>{
       assistantEvent('heard',text);
       speakEmployeeTasksList();
       return Promise.resolve();
+    }
+    // Pyetjet e thjeshta marrin përgjigje me zë nga të dhënat live,
+    // pa u shndërruar në draft detyre dhe pa pritur serverin.
+    if(typeof AvatarAssistant!=='undefined'&&AvatarAssistant.answerQuestion){
+      const quickAnswer=AvatarAssistant.answerQuestion(text,{
+        role:empMode?'employee':'owner',
+        openCount:state.tasks.filter(t=>!t.done).length,
+        openTasks:empMode?null:state.tasks,
+        myTasks:empMode?myAssignedTasks():null,
+        today:TaskAssistant.dateKey(new Date()),
+        now:new Date()
+      });
+      if(quickAnswer){
+        if(active===dictationSession)active=null;
+        stopUi();idle();
+        assistantEvent('heard',text);
+        assistantStatus(quickAnswer);
+        assistantEvent('sayText',quickAnswer);
+        return Promise.resolve();
+      }
     }
     const id=++requestId;
     assistantBusy=true;ai.disabled=true;button.disabled=true;

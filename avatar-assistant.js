@@ -50,21 +50,92 @@
     return value.length > max ? value.slice(0, max - 1).trim() + '…' : value;
   };
 
-  /* Personalized Albanian greeting for the logged-in user (Owner or Employee). */
+  /* Diella-style salutation: follows the hour of day, like e-Albania's assistant. */
+  function partOfDay(hour) {
+    const h = typeof hour === 'number' ? hour : new Date().getHours();
+    if (h >= 5 && h < 12) return 'Mirëmëngjes';
+    if (h >= 12 && h < 17) return 'Mirëdita';
+    return 'Mirëmbrëma';
+  }
+
+  /* Personalized Albanian greeting for the logged-in user (Owner or Employee).
+   * Diella-style: warm salutation by hour + the user's real name + simple, natural
+   * language that immediately orients them on what to do next. */
   function greeting(name, options) {
     const who = clip(name, 60);
     const opts = options || {};
+    const hello = partOfDay(opts.hour) + (who ? ', ' + who + '!' : '!');
     if (opts.role === 'employee') {
-      const hello = who ? 'Përshëndetje ' + who + '!' : 'Përshëndetje!';
       const count = typeof opts.openCount === 'number' ? opts.openCount : null;
-      if (count === 0) return hello + ' Aktualisht nuk ke detyra në pritje. Si mund të të ndihmoj?';
+      if (count === 0) return hello + ' Aktualisht nuk ke detyra në pritje. Si mund të të ndihmoj sot?';
       if (count === 1) return hello + ' Ke 1 detyrë në pritje. Cilën detyrë do të pranosh, raportosh ose shënosh të kryer?';
       if (count != null && count > 1) return hello + ' Ke ' + count + ' detyra në pritje. Cilën detyrë do të pranosh, raportosh ose shënosh të kryer?';
       return hello + ' Cilën detyrë do të pranosh, raportosh ose shënosh të kryer?';
     }
     return who
-      ? 'Përshëndetje ' + who + '! Çfarë detyre do të shkruajmë?'
-      : 'Përshëndetje! Çfarë detyre do të shkruajmë?';
+      ? hello + ' Çfarë detyre do të shkruajmë sot?'
+      : hello + ' Çfarë detyre do të shkruajmë sot?';
+  }
+
+  /* Diella-style orientation: answers simple questions from LIVE data and, when the
+   * request is unclear, explains what the assistant can do instead of failing. */
+  function guidance(role) {
+    if (role === 'employee') {
+      return 'Nuk jam e sigurt që e kuptova saktë. Unë mund të: lexoj detyrat e tua në pritje; ' +
+        'shënoj një detyrë si të pranuar ose të kryer; shtoj një raport pune me zë; ose të përgjigjem ' +
+        'pyetjeve të thjeshta si "sa detyra kam" dhe "sa është ora". Provo të ma thuash edhe një herë me fjalë të thjeshta.';
+    }
+    return 'Nuk jam e sigurt që e kuptova saktë. Unë mund të: shkruaj detyra me zë (titull, punonjës, afat, prioritet); ' +
+      'të tregoj sa detyra janë të hapura dhe cilat; ose të përgjigjem pyetjeve të thjeshta si "sa është ora" dhe "çfarë mund të bësh". ' +
+      'Provo të ma thuash edhe një herë me fjalë të thjeshta.';
+  }
+
+  function answerQuestion(text, ctx) {
+    const raw = String(text == null ? '' : text).toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!raw) return null;
+    const c = ctx || {};
+    const now = c.now instanceof Date ? c.now : new Date();
+
+    if (/faleminderit|falënderoj|te falenderoj/.test(raw)) {
+      return 'Me kënaqësi! Jam këtu sa herë të duash, ditë e natë.';
+    }
+    if (/mirupafshim|natën e mirë|naten e mire|tungmirë|tung mire/.test(raw)) {
+      return 'Mirupafshim! Detyrat dhe njoftimet vazhdojnë edhe kur ti mungon.';
+    }
+    if (/kush je|si quhesh|çfarë je|cfare je|çfarë bën|cfare ben|çfarë mund të bësh|cfare mund te bësh|si funksionon|ndihmë|ndihmo/.test(raw)) {
+      return c.role === 'employee'
+        ? 'Unë jam asistentja e Axhendës: të lexoj detyrat në pritje, pranoj ose shënoj të kryera detyrat me zë, ' +
+          'shtoj raporte pune dhe të përgjigjem me zë në shqip, 24 orë në 7 ditë.'
+        : 'Unë jam asistentja e Axhendës: shkruaj detyra nga zëri yt (titull, punonjës, afat, prioritet), ' +
+          'të tregoj detyrat e hapura dhe të përgjigjem me zë në shqip, 24 orë në 7 ditë.';
+    }
+    if (/sa është ora|sa eshte ora|sa është saat|çfarë date|cfare date|data sot|çfarë dita|cfare dita/.test(raw)) {
+      const days = ['e diel', 'e hënë', 'e martë', 'e mërkurë', 'e enjte', 'e premte', 'e shtunë'];
+      const months = ['janar', 'shkurt', 'mars', 'prill', 'maj', 'qershor', 'korrik', 'gusht', 'shtator', 'tetor', 'nëntor', 'dhjetor'];
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      return 'Sot është ' + days[now.getDay()] + ', ' + now.getDate() + ' ' + months[now.getMonth()] +
+        (now.getFullYear() ? ' ' + now.getFullYear() : '') + ', ora ' + hh + ':' + mm + '.';
+    }
+    if (c.role === 'employee') {
+      if (/detyrat e mia|çfarë detyrash kam|cfare detyrash kam|detyra kam|listën e detyrave|listen e detyrave/.test(raw)) {
+        return summarizeEmployeeTasks(c.myTasks || [], { today: c.today });
+      }
+      return null;
+    }
+    if (/sa detyra|detyra të hapura|detyra te hapura|detyra kanë mbetur|detyra kane mbetur|çfarë detyrash ka|cfare detyrash ka/.test(raw)) {
+      const open = Array.isArray(c.openTasks) ? c.openTasks.filter(t => t && !t.done) : null;
+      if (open) {
+        if (!open.length) return 'Aktualisht ekipi nuk ka asnjë detyrë të hapur. Mund të diktojmë një të re kur të duash.';
+        const top = open.slice(0, 3).map(t => clip(t.title, 60));
+        return 'Ekipi ka ' + open.length + ' detyra të hapura' + (top.length ? ': ' + top.join('; ') : '') + '.';
+      }
+      if (typeof c.openCount === 'number') {
+        return c.openCount === 1 ? 'Aktualisht ekipi ka 1 detyrë të hapur.' : 'Aktualisht ekipi ka ' + c.openCount + ' detyra të hapura.';
+      }
+      return null;
+    }
+    return null;
   }
 
   /* What the assistant says (and writes) when an owner task proposal is ready. */
@@ -669,7 +740,7 @@
     return api;
   }
 
-  const api = { create, createSpeaker, summarize, summarizeEmployeeTasks, summarizeEmployeeAction, greeting, speakDate, pcmToFloat32, pcmToWav, formatClock, TEXT };
+  const api = { create, createSpeaker, summarize, summarizeEmployeeTasks, summarizeEmployeeAction, greeting, partOfDay, answerQuestion, guidance, speakDate, pcmToFloat32, pcmToWav, formatClock, TEXT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AvatarAssistant = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
